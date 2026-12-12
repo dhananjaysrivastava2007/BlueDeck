@@ -1,0 +1,23 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.whatsapp-bg {
+  background-color: #efeae2;
+  background-image: radial-gradient(#d8d0c5 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+@media (max-width: 768px) {
+  .mobile-single-col {
+    grid-template-columns: 1fr !important;
+  }
+}

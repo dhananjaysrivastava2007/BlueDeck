@@ -1,0 +1,17 @@
+{
+  "name": "Blue Dart StatusGate Rider",
+  "short_name": "SG Rider",
+  "description": "Blue Dart Rider App for StatusGate Delivery Validation",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0033a0",
+  "theme_color": "#0033a0",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
