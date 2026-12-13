@@ -1,10 +1,11 @@
 import json
 import os
 import random
+import re
 from datetime import datetime, timezone
 
 from dotenv import load_dotenv
-from flask import Flask, jsonify, request
+from flask import Flask, Response, jsonify, request
 from flask_cors import CORS
 from sqlalchemy import desc
 
@@ -30,7 +31,11 @@ from models import (
     init_db,
 )
 from seed import make_address_key, seed_database
-from whatsapp import send_whatsapp_message
+from whatsapp import (
+    format_twiml_message,
+    is_twilio_configured,
+    send_whatsapp_message,
+)
 
 load_dotenv()
 
@@ -78,6 +83,24 @@ def _set_enforcement_mode(session, mode: str) -> str:
         session.add(SystemSetting(key="enforcement_mode", value=mode))
     session.commit()
     return mode
+
+
+def _get_demo_whatsapp_phone(session) -> str:
+    setting = session.get(SystemSetting, "demo_whatsapp_phone")
+    if setting and setting.value.strip():
+        return setting.value.strip()
+    return os.getenv("DEMO_CUSTOMER_PHONE", "").strip()
+
+
+def _set_demo_whatsapp_phone(session, phone: str) -> str:
+    cleaned = phone.strip()
+    setting = session.get(SystemSetting, "demo_whatsapp_phone")
+    if setting:
+        setting.value = cleaned
+    else:
+        session.add(SystemSetting(key="demo_whatsapp_phone", value=cleaned))
+    session.commit()
+    return cleaned
 
 
 def _recalculate_rider_trust(session, rider: Rider) -> float:
@@ -331,14 +354,17 @@ def root_index():
 
 @app.route("/api/health", methods=["GET"])
 def health():
+    with SessionLocal() as session:
+        demo_phone = _get_demo_whatsapp_phone(session)
+    twilio_on = is_twilio_configured()
     return jsonify(
         {
             "status": "ok",
             "service": "StatusGate API",
             "ml_training": ml_engine.training_stats,
-            "twilio_configured": bool(
-                os.getenv("TWILIO_ACCOUNT_SID") and os.getenv("TWILIO_AUTH_TOKEN")
-            ),
+            "twilio_configured": twilio_on,
+            "whatsapp_mode": "twilio" if twilio_on else "simulator",
+            "demo_whatsapp_phone": demo_phone,
         }
     )
 
@@ -450,7 +476,9 @@ def request_otp(shipment_id: int):
             f"Share this 4-digit code with rider {shipment.rider.name} only after receiving your parcel."
         )
         _, twilio_sid, mode = send_whatsapp_message(
-            shipment.customer_phone_actual, msg_text
+            shipment.customer_phone_actual,
+            msg_text,
+            override_to=_get_demo_whatsapp_phone(session),
         )
 
         fb = CustomerFeedback(
@@ -1019,7 +1047,9 @@ def update_status(shipment_id: int):
                     )
 
             _, twilio_sid, _ = send_whatsapp_message(
-                shipment.customer_phone_actual, conf_text
+                shipment.customer_phone_actual,
+                conf_text,
+                override_to=_get_demo_whatsapp_phone(session),
             )
             session.add(
                 CustomerFeedback(
@@ -1112,7 +1142,9 @@ def send_preadvice(shipment_id: int):
             f"Are you available? [Yes] [Reschedule to evening] [Leave with guard] [Change location]"
         )
         _, twilio_sid, mode = send_whatsapp_message(
-            shipment.customer_phone_actual, msg_text
+            shipment.customer_phone_actual,
+            msg_text,
+            override_to=_get_demo_whatsapp_phone(session),
         )
         session.add(
             CustomerFeedback(
@@ -1143,13 +1175,16 @@ def send_preadvice_all():
             .filter(Shipment.current_status == "OUT_FOR_DELIVERY")
             .all()
         )
+        target_override = _get_demo_whatsapp_phone(session)
         sent_count = 0
         for s in shipments:
             msg_text = (
                 f"Blue Dart Pre-Advice for {s.awb_number}: Your parcel arrives today 2-5 PM. "
                 f"Are you available? [Yes] [Reschedule to evening] [Leave with guard] [Change location]"
             )
-            _, twilio_sid, _ = send_whatsapp_message(s.customer_phone_actual, msg_text)
+            _, twilio_sid, _ = send_whatsapp_message(
+                s.customer_phone_actual, msg_text, override_to=target_override
+            )
             session.add(
                 CustomerFeedback(
                     shipment_id=s.id,
@@ -1164,6 +1199,203 @@ def send_preadvice_all():
         return jsonify({"ok": True, "sent_count": sent_count})
 
 
+AVAILABILITY_CHOICE_MAP = {
+    "YES": ("AVAILABLE", "AVAILABLE", "Yes, I am available today 2-5 PM."),
+    "AVAILABLE": ("AVAILABLE", "AVAILABLE", "Yes, I am available today 2-5 PM."),
+    "EVENING": ("EVENING", "EVENING", "Please reschedule to evening (6-9 PM)."),
+    "RESCHEDULE_EVENING": (
+        "EVENING",
+        "EVENING",
+        "Please reschedule to evening (6-9 PM).",
+    ),
+    "LEAVE_WITH_GUARD": (
+        "LEAVE_WITH_GUARD",
+        "GUARD_OK",
+        "Please leave the parcel with our building guard.",
+    ),
+    "GUARD_OK": (
+        "LEAVE_WITH_GUARD",
+        "GUARD_OK",
+        "Please leave the parcel with our building guard.",
+    ),
+    "CHANGE_LOCATION": (
+        "CHANGE_LOCATION",
+        "CHANGE_LOCATION",
+        "I need to change the delivery location.",
+    ),
+}
+
+
+def _process_customer_availability_db(
+    session, shipment: Shipment, raw_choice: str, note: str | None = None
+) -> tuple[str, str, str]:
+    db_choice, badge_status, msg_label = AVAILABILITY_CHOICE_MAP[raw_choice]
+    session.add(
+        CustomerAvailability(
+            shipment_id=shipment.id,
+            choice=db_choice,
+            note=note,
+        )
+    )
+    shipment.availability_status = badge_status
+    session.add(
+        CustomerFeedback(
+            shipment_id=shipment.id,
+            direction="INBOUND",
+            message_type="AVAILABILITY",
+            message_text=note or msg_label,
+            reply_value=db_choice,
+            disputed=False,
+        )
+    )
+    ack_text = (
+        f"Preference saved for {shipment.awb_number}: {badge_status.replace('_', ' ')}. "
+        f"Rider manifest updated!"
+    )
+    session.add(
+        CustomerFeedback(
+            shipment_id=shipment.id,
+            direction="OUTBOUND",
+            message_type="INFO",
+            message_text=ack_text,
+        )
+    )
+    session.commit()
+    return db_choice, badge_status, ack_text
+
+
+def _process_customer_reply_db(
+    session, shipment: Shipment, reply_value: str, custom_text: str = ""
+) -> dict:
+    if reply_value == "APPROVE_SAFE_PLACE":
+        shipment.safe_place_approved = True
+        inbound = CustomerFeedback(
+            shipment_id=shipment.id,
+            direction="INBOUND",
+            message_type="REPLY",
+            message_text=custom_text
+            or "Pre-approved Safe Place delivery (leave at doorstep/porch).",
+            reply_value="APPROVE_SAFE_PLACE",
+            disputed=False,
+        )
+        ack_text = f"Safe Place delivery pre-approved for {shipment.awb_number}. Rider may leave parcel safely without OTP."
+        outbound = CustomerFeedback(
+            shipment_id=shipment.id,
+            direction="OUTBOUND",
+            message_type="INFO",
+            message_text=ack_text,
+        )
+        session.add(inbound)
+        session.add(outbound)
+        session.commit()
+        return {
+            "ok": True,
+            "disputed": False,
+            "safe_place_approved": True,
+            "ack_text": ack_text,
+            "shipment": serialize_shipment(shipment, session=session),
+            "alert": None,
+        }
+
+    is_dispute = reply_value in ("NO", "DISPUTED")
+    if not custom_text:
+        if is_dispute:
+            custom_text = "No — I did not receive this parcel / I dispute this status!"
+        elif reply_value == "RESCHEDULE":
+            custom_text = "Yes, please reschedule my delivery for tomorrow."
+        else:
+            custom_text = "Yes, confirmed! Thank you."
+
+    inbound = CustomerFeedback(
+        shipment_id=shipment.id,
+        direction="INBOUND",
+        message_type="REPLY",
+        message_text=custom_text,
+        reply_value="NO" if is_dispute else reply_value,
+        disputed=is_dispute,
+    )
+    session.add(inbound)
+
+    alert_created = None
+    if is_dispute:
+        shipment.current_status = "HELD"
+        shipment.last_decision = "HELD"
+        shipment.last_reason = "Customer disputed delivery status"
+        shipment.last_risk_score = max(shipment.last_risk_score or 0.0, 88.0)
+
+        latest_event = (
+            session.query(StatusEvent)
+            .filter(StatusEvent.shipment_id == shipment.id)
+            .order_by(desc(StatusEvent.created_at))
+            .first()
+        )
+        alert = Alert(
+            shipment_id=shipment.id,
+            rider_id=shipment.rider_id,
+            event_id=latest_event.id if latest_event else None,
+            severity="CRITICAL",
+            alert_type="CUSTOMER_DISPUTE",
+            title="Customer Disputed Delivery",
+            message=(
+                f"Customer {shipment.customer_name} replied '{reply_value}' for AWB {shipment.awb_number} "
+                f"(Rider: {shipment.rider.name}). Shipment automatically set to HELD."
+            ),
+        )
+        session.add(alert)
+        session.flush()
+        alert_created = serialize_alert(alert, session)
+
+        ack_text = (
+            f"Alert raised for {shipment.awb_number}: Your parcel status has been placed on HOLD "
+            f"and escalated to a Blue Dart supervisor for immediate review."
+        )
+    else:
+        latest_event = (
+            session.query(StatusEvent)
+            .filter(StatusEvent.shipment_id == shipment.id)
+            .order_by(desc(StatusEvent.created_at))
+            .first()
+        )
+        if latest_event:
+            try:
+                cb = json.loads(latest_event.confidence_breakdown or "{}")
+            except json.JSONDecodeError:
+                cb = {}
+            prev_confirm = cb.get("customer_confirmation", {}).get("score", 0.0)
+            if prev_confirm < 5.0:
+                cb["customer_confirmation"] = {"score": 5.0, "max": 5}
+                latest_event.confidence_breakdown = json.dumps(cb)
+                latest_event.confidence_score = round(
+                    min(100.0, (latest_event.confidence_score or 0.0) + (5.0 - prev_confirm)),
+                    1,
+                )
+                shipment.last_confidence_score = latest_event.confidence_score
+
+        ack_text = (
+            f"Thank you {shipment.customer_name}! Your confirmation for {shipment.awb_number} has been recorded."
+        )
+
+    outbound_ack = CustomerFeedback(
+        shipment_id=shipment.id,
+        direction="OUTBOUND",
+        message_type="INFO",
+        message_text=ack_text,
+    )
+    session.add(outbound_ack)
+    session.flush()
+    if shipment.rider:
+        _recalculate_rider_trust(session, shipment.rider)
+    session.commit()
+
+    return {
+        "ok": True,
+        "disputed": is_dispute,
+        "ack_text": ack_text,
+        "shipment": serialize_shipment(shipment, session=session),
+        "alert": alert_created,
+    }
+
+
 @app.route("/api/customer/availability", methods=["POST"])
 def customer_availability():
     data = request.get_json(silent=True) or {}
@@ -1171,35 +1403,9 @@ def customer_availability():
     raw_choice = str(data.get("choice") or "").upper().strip()
     note = str(data.get("note") or "").strip() or None
 
-    choice_map = {
-        "YES": ("AVAILABLE", "AVAILABLE", "Yes, I am available today 2-5 PM."),
-        "AVAILABLE": ("AVAILABLE", "AVAILABLE", "Yes, I am available today 2-5 PM."),
-        "EVENING": ("EVENING", "EVENING", "Please reschedule to evening (6-9 PM)."),
-        "RESCHEDULE_EVENING": (
-            "EVENING",
-            "EVENING",
-            "Please reschedule to evening (6-9 PM).",
-        ),
-        "LEAVE_WITH_GUARD": (
-            "LEAVE_WITH_GUARD",
-            "GUARD_OK",
-            "Please leave the parcel with our building guard.",
-        ),
-        "GUARD_OK": (
-            "LEAVE_WITH_GUARD",
-            "GUARD_OK",
-            "Please leave the parcel with our building guard.",
-        ),
-        "CHANGE_LOCATION": (
-            "CHANGE_LOCATION",
-            "CHANGE_LOCATION",
-            "I need to change the delivery location.",
-        ),
-    }
-
     if not shipment_id:
         return jsonify({"error": "shipment_id is required"}), 400
-    if raw_choice not in choice_map:
+    if raw_choice not in AVAILABILITY_CHOICE_MAP:
         return (
             jsonify(
                 {
@@ -1209,39 +1415,13 @@ def customer_availability():
             400,
         )
 
-    db_choice, badge_status, msg_label = choice_map[raw_choice]
     with SessionLocal() as session:
         shipment = session.get(Shipment, int(shipment_id))
         if not shipment:
             return jsonify({"error": "Shipment not found"}), 404
-
-        session.add(
-            CustomerAvailability(
-                shipment_id=shipment.id,
-                choice=db_choice,
-                note=note,
-            )
+        db_choice, badge_status, _ = _process_customer_availability_db(
+            session, shipment, raw_choice, note
         )
-        shipment.availability_status = badge_status
-        session.add(
-            CustomerFeedback(
-                shipment_id=shipment.id,
-                direction="INBOUND",
-                message_type="AVAILABILITY",
-                message_text=note or msg_label,
-                reply_value=db_choice,
-                disputed=False,
-            )
-        )
-        session.add(
-            CustomerFeedback(
-                shipment_id=shipment.id,
-                direction="OUTBOUND",
-                message_type="INFO",
-                message_text=f"Preference saved for {shipment.awb_number}: {badge_status.replace('_', ' ')}. Rider manifest updated!",
-            )
-        )
-        session.commit()
         return jsonify(
             {
                 "ok": True,
@@ -1323,135 +1503,169 @@ def customer_reply():
         shipment = session.get(Shipment, int(shipment_id))
         if not shipment:
             return jsonify({"error": "Shipment not found"}), 404
+        res = _process_customer_reply_db(session, shipment, reply_value, custom_text)
+        res.pop("ack_text", None)
+        return jsonify(res)
 
-        if reply_value == "APPROVE_SAFE_PLACE":
-            shipment.safe_place_approved = True
-            inbound = CustomerFeedback(
-                shipment_id=shipment.id,
-                direction="INBOUND",
-                message_type="REPLY",
-                message_text=custom_text
-                or "Pre-approved Safe Place delivery (leave at doorstep/porch).",
-                reply_value="APPROVE_SAFE_PLACE",
-                disputed=False,
-            )
-            outbound = CustomerFeedback(
-                shipment_id=shipment.id,
-                direction="OUTBOUND",
-                message_type="INFO",
-                message_text=f"Safe Place delivery pre-approved for {shipment.awb_number}. Rider may leave parcel safely without OTP.",
-            )
-            session.add(inbound)
-            session.add(outbound)
-            session.commit()
+
+@app.route("/api/ops/whatsapp", methods=["GET", "POST"])
+def ops_whatsapp_config():
+    with SessionLocal() as session:
+        if request.method == "GET":
             return jsonify(
                 {
-                    "ok": True,
-                    "disputed": False,
-                    "safe_place_approved": True,
-                    "shipment": serialize_shipment(shipment, session=session),
-                    "alert": None,
+                    "twilio_configured": is_twilio_configured(),
+                    "mode": "twilio" if is_twilio_configured() else "simulator",
+                    "demo_phone": _get_demo_whatsapp_phone(session),
                 }
             )
-
-        is_dispute = reply_value in ("NO", "DISPUTED")
-        if not custom_text:
-            if is_dispute:
-                custom_text = "No — I did not receive this parcel / I dispute this status!"
-            elif reply_value == "RESCHEDULE":
-                custom_text = "Yes, please reschedule my delivery for tomorrow."
-            else:
-                custom_text = "Yes, confirmed! Thank you."
-
-        inbound = CustomerFeedback(
-            shipment_id=shipment.id,
-            direction="INBOUND",
-            message_type="REPLY",
-            message_text=custom_text,
-            reply_value="NO" if is_dispute else reply_value,
-            disputed=is_dispute,
-        )
-        session.add(inbound)
-
-        alert_created = None
-        if is_dispute:
-            shipment.current_status = "HELD"
-            shipment.last_decision = "HELD"
-            shipment.last_reason = "Customer disputed delivery status"
-            shipment.last_risk_score = max(shipment.last_risk_score or 0.0, 88.0)
-
-            latest_event = (
-                session.query(StatusEvent)
-                .filter(StatusEvent.shipment_id == shipment.id)
-                .order_by(desc(StatusEvent.created_at))
-                .first()
-            )
-            alert = Alert(
-                shipment_id=shipment.id,
-                rider_id=shipment.rider_id,
-                event_id=latest_event.id if latest_event else None,
-                severity="CRITICAL",
-                alert_type="CUSTOMER_DISPUTE",
-                title="Customer Disputed Delivery",
-                message=(
-                    f"Customer {shipment.customer_name} replied '{reply_value}' for AWB {shipment.awb_number} "
-                    f"(Rider: {shipment.rider.name}). Shipment automatically set to HELD."
-                ),
-            )
-            session.add(alert)
-            session.flush()
-            alert_created = serialize_alert(alert, session)
-
-            ack_text = (
-                f"Alert raised for {shipment.awb_number}: Your parcel status has been placed on HOLD "
-                f"and escalated to a Blue Dart supervisor for immediate review."
-            )
-        else:
-            latest_event = (
-                session.query(StatusEvent)
-                .filter(StatusEvent.shipment_id == shipment.id)
-                .order_by(desc(StatusEvent.created_at))
-                .first()
-            )
-            if latest_event:
-                try:
-                    cb = json.loads(latest_event.confidence_breakdown or "{}")
-                except json.JSONDecodeError:
-                    cb = {}
-                prev_confirm = cb.get("customer_confirmation", {}).get("score", 0.0)
-                if prev_confirm < 5.0:
-                    cb["customer_confirmation"] = {"score": 5.0, "max": 5}
-                    latest_event.confidence_breakdown = json.dumps(cb)
-                    latest_event.confidence_score = round(
-                        min(100.0, (latest_event.confidence_score or 0.0) + (5.0 - prev_confirm)),
-                        1,
-                    )
-                    shipment.last_confidence_score = latest_event.confidence_score
-
-            ack_text = (
-                f"Thank you {shipment.customer_name}! Your confirmation for {shipment.awb_number} has been recorded."
-            )
-
-        outbound_ack = CustomerFeedback(
-            shipment_id=shipment.id,
-            direction="OUTBOUND",
-            message_type="INFO",
-            message_text=ack_text,
-        )
-        session.add(outbound_ack)
-        session.flush()
-        if shipment.rider:
-            _recalculate_rider_trust(session, shipment.rider)
-        session.commit()
-
+        data = request.get_json(silent=True) or {}
+        phone = str(data.get("demo_phone") or "").strip()
+        saved = _set_demo_whatsapp_phone(session, phone)
         return jsonify(
             {
                 "ok": True,
-                "disputed": is_dispute,
-                "shipment": serialize_shipment(shipment, session=session),
-                "alert": alert_created,
+                "twilio_configured": is_twilio_configured(),
+                "mode": "twilio" if is_twilio_configured() else "simulator",
+                "demo_phone": saved,
             }
         )
+
+
+@app.route("/api/whatsapp/webhook", methods=["GET", "POST"])
+def whatsapp_webhook():
+    """
+    Two-way Twilio WhatsApp Sandbox webhook.
+    Receives inbound WhatsApp replies (Body, From), maps them to the matching
+    shipment, triggers StatusGate reply/dispute/availability logic, and returns TwiML.
+    """
+    if request.method == "GET":
+        return jsonify(
+            {
+                "ok": True,
+                "webhook": "Twilio WhatsApp Webhook ready",
+                "twilio_configured": is_twilio_configured(),
+            }
+        )
+
+    payload = request.form if request.form else (request.get_json(silent=True) or {})
+    body = str(payload.get("Body") or payload.get("body") or "").strip()
+    from_raw = str(payload.get("From") or payload.get("from") or "").strip()
+
+    if not body:
+        return Response(
+            format_twiml_message(
+                "Blue Dart StatusGate: Please reply Yes, No, Reschedule, Evening, Guard, or Safe Place."
+            ),
+            mimetype="application/xml",
+        )
+
+    with SessionLocal() as session:
+        shipment = None
+
+        # 1. Explicit AWB mention (e.g. "NO BD784901001")
+        awb_match = re.search(r"\b(BD\d{6,})\b", body.upper())
+        if awb_match:
+            shipment = (
+                session.query(Shipment)
+                .filter(Shipment.awb_number == awb_match.group(1))
+                .first()
+            )
+
+        # 2. Match sender phone number against shipment phone
+        if not shipment and from_raw:
+            digits = re.sub(r"\D", "", from_raw)[-10:]
+            if digits:
+                for s in session.query(Shipment).all():
+                    if re.sub(r"\D", "", s.customer_phone_actual)[-10:] == digits:
+                        shipment = s
+                        break
+
+        # 3. Fallback to most recent shipment that received an outbound prompt
+        if not shipment:
+            last_outbound = (
+                session.query(CustomerFeedback)
+                .filter(
+                    CustomerFeedback.direction == "OUTBOUND",
+                    CustomerFeedback.message_type.in_(("CONFIRMATION", "PREADVICE", "OTP")),
+                )
+                .order_by(desc(CustomerFeedback.created_at))
+                .first()
+            )
+            if last_outbound:
+                shipment = session.get(Shipment, last_outbound.shipment_id)
+
+        if not shipment:
+            return Response(
+                format_twiml_message(
+                    "Blue Dart StatusGate: No active shipment found. Please include your AWB (e.g. BD784901001)."
+                ),
+                mimetype="application/xml",
+            )
+
+        lower = body.lower()
+        latest_outbound = (
+            session.query(CustomerFeedback)
+            .filter(
+                CustomerFeedback.shipment_id == shipment.id,
+                CustomerFeedback.direction == "OUTBOUND",
+                CustomerFeedback.message_type.in_(("CONFIRMATION", "PREADVICE")),
+            )
+            .order_by(desc(CustomerFeedback.created_at))
+            .first()
+        )
+        is_preadvice_ctx = (
+            latest_outbound is not None and latest_outbound.message_type == "PREADVICE"
+        )
+
+        if "guard" in lower:
+            _, _, ack_text = _process_customer_availability_db(
+                session, shipment, "LEAVE_WITH_GUARD", body
+            )
+        elif "evening" in lower:
+            _, _, ack_text = _process_customer_availability_db(
+                session, shipment, "EVENING", body
+            )
+        elif "change" in lower or "location" in lower or "address" in lower:
+            _, _, ack_text = _process_customer_availability_db(
+                session, shipment, "CHANGE_LOCATION", body
+            )
+        elif "safe" in lower:
+            res = _process_customer_reply_db(
+                session, shipment, "APPROVE_SAFE_PLACE", body
+            )
+            ack_text = res["ack_text"]
+        elif any(
+            kw in lower
+            for kw in ("no", "not ", "dispute", "nahi", "wrong", "fake", "didn't", "didnt")
+        ):
+            res = _process_customer_reply_db(session, shipment, "NO", body)
+            ack_text = res["ack_text"]
+        elif "reschedule" in lower:
+            if is_preadvice_ctx:
+                _, _, ack_text = _process_customer_availability_db(
+                    session, shipment, "EVENING", body
+                )
+            else:
+                res = _process_customer_reply_db(session, shipment, "RESCHEDULE", body)
+                ack_text = res["ack_text"]
+        elif any(
+            kw in lower for kw in ("yes", "haan", "han", "ok", "confirm", "available")
+        ):
+            if is_preadvice_ctx:
+                _, _, ack_text = _process_customer_availability_db(
+                    session, shipment, "AVAILABLE", body
+                )
+            else:
+                res = _process_customer_reply_db(session, shipment, "YES", body)
+                ack_text = res["ack_text"]
+        else:
+            ack_text = (
+                f"Blue Dart StatusGate ({shipment.awb_number}): Reply 'Yes', 'No' (to dispute), "
+                f"'Evening', 'Guard', or 'Safe Place'."
+            )
+
+        return Response(format_twiml_message(ack_text), mimetype="application/xml")
 
 
 def serialize_appeal(appeal: Appeal, session) -> dict:

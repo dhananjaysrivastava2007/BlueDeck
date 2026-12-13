@@ -36,4 +36,10 @@ export const api = {
     }),
   getOpsStats: () => request("/ops/stats"),
   getOpsRiders: () => request("/ops/riders"),
+  getWhatsappConfig: () => request("/ops/whatsapp"),
+  setWhatsappConfig: (demo_phone) =>
+    request("/ops/whatsapp", {
+      method: "POST",
+      body: JSON.stringify({ demo_phone }),
+    }),
 };

@@ -51,19 +51,27 @@ export default function App() {
   const [appeals, setAppeals] = useState([]);
   const [sendingPreadvice, setSendingPreadvice] = useState(false);
   const [preadviceToast, setPreadviceToast] = useState("");
+  const [waConfig, setWaConfig] = useState({
+    twilio_configured: false,
+    mode: "simulator",
+    demo_phone: "",
+  });
+  const [waPhoneInput, setWaPhoneInput] = useState("");
+  const [savingWa, setSavingWa] = useState(false);
 
   const [timelineData, setTimelineData] = useState(null);
   const [timelineLoading, setTimelineLoading] = useState(false);
 
   const fetchAll = useCallback(async () => {
     try {
-      const [s, e, a, r, m, ap] = await Promise.all([
+      const [s, e, a, r, m, ap, wa] = await Promise.all([
         api.getOpsStats(),
         api.getOpsEvents(),
         api.getOpsAlerts(),
         api.getOpsRiders(),
         api.getMode(),
         api.getAppeals(),
+        api.getWhatsappConfig().catch(() => null),
       ]);
       setStats(s);
       setEvents(e);
@@ -71,6 +79,10 @@ export default function App() {
       setRiders(r);
       setMode(m.mode || "hard");
       setAppeals(ap);
+      if (wa) {
+        setWaConfig(wa);
+        setWaPhoneInput((prev) => (prev === "" && wa.demo_phone ? wa.demo_phone : prev));
+      }
       setLastUpdated(new Date().toLocaleTimeString());
     } catch (err) {
       console.error(err);
@@ -78,6 +90,24 @@ export default function App() {
       setLoading(false);
     }
   }, []);
+
+  const handleSaveWhatsappPhone = async (e) => {
+    e.preventDefault();
+    setSavingWa(true);
+    try {
+      const res = await api.setWhatsappConfig(waPhoneInput.trim());
+      setWaConfig(res);
+      setPreadviceToast(
+        res.demo_phone
+          ? `Live WhatsApp target set to ${res.demo_phone}`
+          : "Live WhatsApp override cleared (using shipment phone / simulator)"
+      );
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSavingWa(false);
+    }
+  };
 
   const handleSendPreadviceAll = async () => {
     setSendingPreadvice(true);
@@ -299,18 +329,51 @@ export default function App() {
               Enforcement Mode: <b className="uppercase">{mode}</b>
             </p>
           </div>
-          <button
-            onClick={handleSendPreadviceAll}
-            disabled={sendingPreadvice}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold shadow-sm transition disabled:opacity-60"
-          >
-            <Send className="w-3.5 h-3.5" />
-            <span>
-              {sendingPreadvice
-                ? "Sending Pre-Advice..."
-                : "Send pre-advice to all today's shipments"}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <form
+              onSubmit={handleSaveWhatsappPhone}
+              className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl px-2.5 py-1 shadow-sm"
+            >
+              <span
+                className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
+                  waConfig.twilio_configured
+                    ? "bg-emerald-100 text-emerald-800"
+                    : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                {waConfig.twilio_configured
+                  ? "WhatsApp: Twilio Live"
+                  : "WhatsApp: Simulator"}
+              </span>
+              <input
+                type="text"
+                value={waPhoneInput}
+                onChange={(e) => setWaPhoneInput(e.target.value)}
+                placeholder="Demo WA +91..."
+                className="w-32 text-xs font-semibold text-slate-800 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={savingWa}
+                className="text-[11px] font-bold px-2 py-1 rounded-lg bg-bdblue-600 hover:bg-bdblue-700 text-white disabled:opacity-50"
+              >
+                {savingWa ? "..." : "Set"}
+              </button>
+            </form>
+
+            <button
+              onClick={handleSendPreadviceAll}
+              disabled={sendingPreadvice}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold shadow-sm transition disabled:opacity-60"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>
+                {sendingPreadvice
+                  ? "Sending Pre-Advice..."
+                  : "Send pre-advice to all today's shipments"}
+              </span>
+            </button>
+          </div>
         </div>
 
         {preadviceToast && (
