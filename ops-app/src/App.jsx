@@ -20,6 +20,8 @@ import {
   Clock,
   Scale,
   CalendarCheck,
+  PackagePlus,
+  UserPlus,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -36,6 +38,8 @@ import {
 import { api } from "./api";
 import LeafletMap from "./components/LeafletMap";
 import ConfidenceGauge from "./components/ConfidenceGauge";
+import DispatchModal from "./components/DispatchModal";
+import AddRiderModal from "./components/AddRiderModal";
 
 export default function App() {
   const [stats, setStats] = useState(null);
@@ -61,6 +65,9 @@ export default function App() {
 
   const [timelineData, setTimelineData] = useState(null);
   const [timelineLoading, setTimelineLoading] = useState(false);
+  const [dispatchOpen, setDispatchOpen] = useState(false);
+  const [addRiderOpen, setAddRiderOpen] = useState(false);
+  const [connectError, setConnectError] = useState("");
 
   const fetchAll = useCallback(async () => {
     try {
@@ -79,6 +86,7 @@ export default function App() {
       setRiders(r);
       setMode(m.mode || "hard");
       setAppeals(ap);
+      setConnectError("");
       if (wa) {
         setWaConfig(wa);
         setWaPhoneInput((prev) => (prev === "" && wa.demo_phone ? wa.demo_phone : prev));
@@ -86,6 +94,9 @@ export default function App() {
       setLastUpdated(new Date().toLocaleTimeString());
     } catch (err) {
       console.error(err);
+      setConnectError(
+        "Waking up backend server on cloud (Render cold-start takes ~20-30s)..."
+      );
     } finally {
       setLoading(false);
     }
@@ -362,6 +373,24 @@ export default function App() {
             </form>
 
             <button
+              type="button"
+              onClick={() => setDispatchOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-bdblue-600 hover:bg-bdblue-700 text-white text-xs font-extrabold shadow-sm transition"
+            >
+              <PackagePlus className="w-3.5 h-3.5" />
+              <span>Dispatch Parcel</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAddRiderOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-extrabold shadow-sm transition"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Add Rider</span>
+            </button>
+
+            <button
               onClick={handleSendPreadviceAll}
               disabled={sendingPreadvice}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold shadow-sm transition disabled:opacity-60"
@@ -375,6 +404,20 @@ export default function App() {
             </button>
           </div>
         </div>
+
+        {(loading && !stats) || connectError ? (
+          <div className="bg-blue-50 border border-blue-200 text-bdblue-800 rounded-xl px-4 py-2.5 text-xs font-bold flex items-center justify-between gap-2">
+            <span>
+              {connectError || "Connecting to StatusGate backend telemetry..."}
+            </span>
+            <button
+              onClick={fetchAll}
+              className="px-2.5 py-1 rounded-lg bg-bdblue-600 text-white text-[11px] font-bold shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        ) : null}
 
         {preadviceToast && (
           <div className="bg-teal-50 border border-teal-300 text-teal-900 rounded-xl px-4 py-2.5 text-xs font-bold flex items-center justify-between">
@@ -1357,6 +1400,27 @@ export default function App() {
             )}
           </div>
         </div>
+      )}
+
+      {dispatchOpen && (
+        <DispatchModal
+          riders={riders}
+          onClose={() => setDispatchOpen(false)}
+          onDispatched={(msg) => {
+            setPreadviceToast(msg);
+            fetchAll();
+          }}
+        />
+      )}
+
+      {addRiderOpen && (
+        <AddRiderModal
+          onClose={() => setAddRiderOpen(false)}
+          onAdded={(msg) => {
+            setPreadviceToast(msg);
+            fetchAll();
+          }}
+        />
       )}
     </div>
   );

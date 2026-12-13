@@ -2,6 +2,9 @@ import json
 import os
 import random
 import re
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 
 from dotenv import load_dotenv
@@ -377,22 +380,288 @@ def reset_seed():
         return jsonify({"ok": True, **result})
 
 
-@app.route("/api/riders", methods=["GET"])
-def get_riders():
+@app.route("/api/riders", methods=["GET", "POST"])
+def handle_riders():
     with SessionLocal() as session:
-        riders = session.query(Rider).order_by(Rider.id).all()
-        return jsonify([serialize_rider(r, session) for r in riders])
+        if request.method == "GET":
+            riders = session.query(Rider).order_by(Rider.id).all()
+            return jsonify([serialize_rider(r, session) for r in riders])
+
+        data = request.get_json(silent=True) or {}
+        name = str(data.get("name") or "").strip()
+        if not name:
+            return jsonify({"error": "Rider name is required"}), 400
+
+        existing_count = session.query(Rider).count()
+        emp_code = str(data.get("employee_code") or "").strip().upper()
+        if not emp_code:
+            emp_code = f"BD-R{101 + existing_count}"
+            while (
+                session.query(Rider)
+                .filter(Rider.employee_code == emp_code)
+                .first()
+            ):
+                existing_count += 1
+                emp_code = f"BD-R{101 + existing_count}"
+        elif (
+            session.query(Rider)
+            .filter(Rider.employee_code == emp_code)
+            .first()
+        ):
+            return jsonify({"error": f"Employee code {emp_code} already exists"}), 400
+
+        raw_phone = str(data.get("phone") or data.get("phone_masked") or "").strip()
+        digits = re.sub(r"\D", "", raw_phone)[-10:]
+        if len(digits) == 10:
+            phone_masked = f"+91 {digits[:2]}*** **{digits[-3:]}"
+        else:
+            phone_masked = raw_phone or f"+91 98*** **{random.randint(100, 999)}"
+
+        initials = "".join(part[0].upper() for part in name.split()[:2] if part) or "RD"
+        device_id = str(data.get("device_id") or "").strip() or (
+            f"DEV-{initials}-{random.randint(100, 999)}"
+        )
+        vehicle_no = str(data.get("vehicle_no") or "").strip().upper() or (
+            f"UP32-BD-{random.randint(1000, 9999)}"
+        )
+        zone = str(data.get("zone") or "").strip() or "Lucknow Central"
+
+        try:
+            active_lat = float(data.get("active_lat") or 26.8467)
+            active_lng = float(data.get("active_lng") or 80.9462)
+        except (TypeError, ValueError):
+            active_lat, active_lng = 26.8467, 80.9462
+
+        rider = Rider(
+            name=name,
+            employee_code=emp_code,
+            phone_masked=phone_masked,
+            vehicle_no=vehicle_no,
+            device_id=device_id,
+            zone=zone,
+            active_lat=active_lat,
+            active_lng=active_lng,
+            trust_score=85.0,
+        )
+        session.add(rider)
+        session.commit()
+        return jsonify({"ok": True, "rider": serialize_rider(rider, session)}), 201
 
 
-@app.route("/api/shipments", methods=["GET"])
-def get_shipments():
-    rider_id = request.args.get("rider_id", type=int)
+def _normalize_customer_phone(raw_phone: str) -> tuple[str, str]:
+    digits = re.sub(r"\D", "", raw_phone or "")[-10:]
+    if len(digits) == 10:
+        actual = f"+91{digits}"
+        masked = f"+91 {digits[:2]}*** **{digits[-3:]}"
+        return actual, masked
+    fallback = f"+9198{random.randint(10000000, 99999999)}"
+    return fallback, f"+91 98*** **{fallback[-3:]}"
+
+
+def _create_shipment_from_payload(
+    session, data: dict, send_preadvice_flag: bool = False
+) -> Shipment:
+    customer_name = str(data.get("customer_name") or "").strip()
+    address = str(data.get("address") or "").strip()
+    pincode = str(data.get("pincode") or "").strip() or "226010"
+    if not customer_name or not address:
+        raise ValueError("customer_name and address are required")
+
+    rider_id_raw = data.get("rider_id")
+    rider = None
+    if rider_id_raw is not None and str(rider_id_raw).strip() != "":
+        rider = session.get(Rider, int(rider_id_raw))
+    if not rider:
+        rider = session.query(Rider).order_by(Rider.id).first()
+    if not rider:
+        raise ValueError("No riders available to assign shipment")
+
+    awb = str(data.get("awb_number") or "").strip().upper()
+    if not awb:
+        seq = session.query(Shipment).count() + 1
+        awb = f"BD7849{random.randint(10, 99)}{seq:03d}"
+        while session.query(Shipment).filter(Shipment.awb_number == awb).first():
+            awb = f"BD7849{random.randint(10000, 99999)}"
+    elif session.query(Shipment).filter(Shipment.awb_number == awb).first():
+        raise ValueError(f"AWB {awb} already exists")
+
+    addr_type = str(data.get("address_type") or "HOUSE").upper().strip()
+    if addr_type not in ADDRESS_TYPE_RADIUS_M:
+        addr_type = "HOUSE"
+
+    try:
+        lat = float(data.get("lat")) if data.get("lat") not in (None, "") else 26.8467
+        lng = float(data.get("lng")) if data.get("lng") not in (None, "") else 80.9462
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid lat/lng coordinates") from exc
+
+    try:
+        cod_amount = max(0.0, float(data.get("cod_amount") or 0.0))
+    except (TypeError, ValueError):
+        cod_amount = 0.0
+
+    package_type = str(data.get("package_type") or "").strip() or (
+        "Parcel - COD" if cod_amount > 0 else "Express Parcel - Prepaid"
+    )
+    phone_actual, phone_masked = _normalize_customer_phone(
+        str(data.get("customer_phone") or data.get("phone") or "")
+    )
+
+    shipment = Shipment(
+        awb_number=awb,
+        rider_id=rider.id,
+        customer_name=customer_name,
+        customer_phone_masked=phone_masked,
+        customer_phone_actual=phone_actual,
+        address=address,
+        address_type=addr_type,
+        pincode=pincode,
+        lat=round(lat, 6),
+        lng=round(lng, 6),
+        cod_amount=cod_amount,
+        package_type=package_type,
+        current_status="OUT_FOR_DELIVERY",
+        last_decision="PENDING",
+        last_risk_score=0.0,
+        last_reason="",
+    )
+    session.add(shipment)
+    session.flush()
+
+    if send_preadvice_flag:
+        msg_text = (
+            f"Blue Dart Pre-Advice for {shipment.awb_number}: Your parcel arrives today 2-5 PM. "
+            f"Are you available? [Yes] [Reschedule to evening] [Leave with guard] [Change location]"
+        )
+        _, twilio_sid, _ = send_whatsapp_message(
+            shipment.customer_phone_actual,
+            msg_text,
+            override_to=_get_demo_whatsapp_phone(session),
+        )
+        session.add(
+            CustomerFeedback(
+                shipment_id=shipment.id,
+                direction="OUTBOUND",
+                message_type="PREADVICE",
+                message_text=msg_text,
+                twilio_sid=twilio_sid,
+            )
+        )
+
+    return shipment
+
+
+@app.route("/api/geocode", methods=["GET"])
+def geocode_address():
+    query = str(request.args.get("q") or "").strip()
+    if not query:
+        return jsonify({"error": "q query parameter is required"}), 400
+    url = (
+        "https://nominatim.openstreetmap.org/search?"
+        + urllib.parse.urlencode(
+            {
+                "q": query,
+                "format": "json",
+                "limit": 4,
+                "countrycodes": "in",
+            }
+        )
+    )
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "BlueDart-StatusGate-MVP/1.0"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=4.5) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        results = [
+            {
+                "display_name": item.get("display_name", ""),
+                "lat": round(float(item["lat"]), 6),
+                "lng": round(float(item["lon"]), 6),
+            }
+            for item in raw
+            if item.get("lat") and item.get("lon")
+        ]
+        return jsonify({"ok": True, "results": results})
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError) as exc:
+        return jsonify(
+            {
+                "ok": False,
+                "results": [],
+                "message": f"Geocoder unavailable ({exc}); pick pin directly on map.",
+            }
+        )
+
+
+@app.route("/api/shipments", methods=["GET", "POST"])
+def handle_shipments():
     with SessionLocal() as session:
-        q = session.query(Shipment)
-        if rider_id:
-            q = q.filter(Shipment.rider_id == rider_id)
-        shipments = q.order_by(Shipment.id).all()
-        return jsonify([serialize_shipment(s, session=session) for s in shipments])
+        if request.method == "GET":
+            rider_id = request.args.get("rider_id", type=int)
+            q = session.query(Shipment)
+            if rider_id:
+                q = q.filter(Shipment.rider_id == rider_id)
+            shipments = q.order_by(Shipment.id).all()
+            return jsonify([serialize_shipment(s, session=session) for s in shipments])
+
+        data = request.get_json(silent=True) or {}
+        send_preadvice_flag = bool(data.get("send_preadvice", False))
+        try:
+            shipment = _create_shipment_from_payload(
+                session, data, send_preadvice_flag=send_preadvice_flag
+            )
+            session.commit()
+        except ValueError as exc:
+            session.rollback()
+            return jsonify({"error": str(exc)}), 400
+
+        return (
+            jsonify(
+                {
+                    "ok": True,
+                    "shipment": serialize_shipment(shipment, session=session),
+                }
+            ),
+            201,
+        )
+
+
+@app.route("/api/shipments/bulk", methods=["POST"])
+def create_shipments_bulk():
+    data = request.get_json(silent=True) or {}
+    rows = data.get("shipments")
+    if not isinstance(rows, list) or len(rows) == 0:
+        return jsonify({"error": "shipments must be a non-empty array"}), 400
+    send_preadvice_flag = bool(data.get("send_preadvice", False))
+
+    created = []
+    errors = []
+    with SessionLocal() as session:
+        for idx, row in enumerate(rows):
+            if not isinstance(row, dict):
+                errors.append(f"Row {idx + 1}: invalid object")
+                continue
+            try:
+                s = _create_shipment_from_payload(
+                    session, row, send_preadvice_flag=send_preadvice_flag
+                )
+                created.append(s)
+            except ValueError as exc:
+                errors.append(f"Row {idx + 1}: {exc}")
+        session.commit()
+        serialized = [serialize_shipment(s, session=session) for s in created]
+    return (
+        jsonify(
+            {
+                "ok": True,
+                "created_count": len(serialized),
+                "shipments": serialized,
+                "errors": errors,
+            }
+        ),
+        201 if serialized else 400,
+    )
 
 
 @app.route("/api/shipments/<int:shipment_id>", methods=["GET"])
@@ -1450,10 +1719,22 @@ def get_customer_messages():
                 .order_by(desc(Shipment.updated_at))
                 .all()
             )
-            # Always ensure first 3 demo shipments appear in simulator picker even before messages
+            # Always ensure newest active parcels and first 3 demo shipments appear in simulator picker
+            recent_active = (
+                session.query(Shipment)
+                .filter(Shipment.current_status == "OUT_FOR_DELIVERY")
+                .order_by(desc(Shipment.id))
+                .limit(5)
+                .all()
+            )
             top_demo = session.query(Shipment).order_by(Shipment.id).limit(3).all()
             seen = {s.id for s in shipments_with_msgs}
-            shipments = shipments_with_msgs + [s for s in top_demo if s.id not in seen]
+            extras = []
+            for s in recent_active + top_demo:
+                if s.id not in seen:
+                    extras.append(s)
+                    seen.add(s.id)
+            shipments = shipments_with_msgs + extras
 
         threads = []
         for s in shipments:

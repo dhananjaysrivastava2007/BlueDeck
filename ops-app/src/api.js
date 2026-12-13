@@ -36,6 +36,22 @@ export const api = {
     }),
   getOpsStats: () => request("/ops/stats"),
   getOpsRiders: () => request("/ops/riders"),
+  geocodeAddress: (q) => request(`/geocode?q=${encodeURIComponent(q)}`),
+  createShipment: (payload) =>
+    request("/shipments", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  createShipmentsBulk: (payload) =>
+    request("/shipments/bulk", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  createRider: (payload) =>
+    request("/riders", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   getWhatsappConfig: () => request("/ops/whatsapp"),
   setWhatsappConfig: (demo_phone) =>
     request("/ops/whatsapp", {

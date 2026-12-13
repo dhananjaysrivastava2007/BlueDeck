@@ -17,6 +17,8 @@ import {
   RotateCcw,
   Zap,
   MessageSquareWarning,
+  Search,
+  RefreshCw,
 } from "lucide-react";
 import {
   api,
@@ -50,6 +52,8 @@ export default function App() {
   const [selectedRiderId, setSelectedRiderId] = useState(1);
   const [shipments, setShipments] = useState([]);
   const [filterStatus, setFilterStatus] = useState("ALL");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [connectError, setConnectError] = useState("");
   const [selectedShipment, setSelectedShipment] = useState(null);
   const [loading, setLoading] = useState(true);
   const [resetting, setResetting] = useState(false);
@@ -106,8 +110,12 @@ export default function App() {
         const sList = await api.getShipments(targetId);
         setShipments(sList);
       }
+      setConnectError("");
     } catch (err) {
       console.error(err);
+      setConnectError(
+        "Waking up backend server (first load may take ~20-30s on cloud)..."
+      );
     } finally {
       setLoading(false);
     }
@@ -425,12 +433,23 @@ export default function App() {
   };
 
   const filteredShipments = useMemo(() => {
-    if (filterStatus === "ALL") return shipments;
-    if (filterStatus === "ACTIVE") {
-      return shipments.filter((s) => s.current_status === "OUT_FOR_DELIVERY");
-    }
-    return shipments.filter((s) => s.current_status !== "OUT_FOR_DELIVERY");
-  }, [shipments, filterStatus]);
+    const q = searchQuery.trim().toLowerCase();
+    return shipments.filter((s) => {
+      if (filterStatus === "ACTIVE" && s.current_status !== "OUT_FOR_DELIVERY") {
+        return false;
+      }
+      if (filterStatus === "DONE" && s.current_status === "OUT_FOR_DELIVERY") {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        s.awb_number?.toLowerCase().includes(q) ||
+        s.customer_name?.toLowerCase().includes(q) ||
+        s.address?.toLowerCase().includes(q) ||
+        s.pincode?.toLowerCase().includes(q)
+      );
+    });
+  }, [shipments, filterStatus, searchQuery]);
 
   const statusBadge = (status) => {
     const styles = {
@@ -1323,6 +1342,39 @@ export default function App() {
               )}
             </div>
 
+            {connectError && (
+              <div className="bg-blue-50 border border-blue-200 text-bdblue-800 rounded-xl px-3 py-2 text-xs font-bold flex items-center justify-between gap-2">
+                <span>{connectError}</span>
+                <button
+                  onClick={() => loadRidersAndShipments(selectedRiderId)}
+                  className="px-2.5 py-1 rounded-lg bg-bdblue-600 text-white text-[11px] font-bold shrink-0"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search AWB, name, area, pincode..."
+                  className="w-full pl-8 pr-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold focus:outline-none focus:border-bdblue-600"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => loadRidersAndShipments(selectedRiderId)}
+                title="Refresh Manifest"
+                className="p-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-bdblue-700"
+              >
+                <RefreshCw className="w-4 h-4" />
+              </button>
+            </div>
+
             <div className="flex items-center gap-2">
               {[
                 { key: "ALL", label: `All (${shipments.length})` },
@@ -1370,7 +1422,40 @@ export default function App() {
                     className="w-full text-left bg-white hover:border-bdblue-500 rounded-2xl p-4 shadow-sm border border-slate-200 transition active:scale-[0.99]"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      {connectError && (
+              <div className="bg-blue-50 border border-blue-200 text-bdblue-800 rounded-xl px-3 py-2 text-xs font-bold flex items-center justify-between gap-2">
+                <span>{connectError}</span>
+                <button
+                  onClick={() => loadRidersAndShipments(selectedRiderId)}
+                  className="px-2.5 py-1 rounded-lg bg-bdblue-600 text-white text-[11px] font-bold shrink-0"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search AWB, name, area, pincode..."
+                  className="w-full pl-8 pr-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold focus:outline-none focus:border-bdblue-600"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => loadRidersAndShipments(selectedRiderId)}
+                title="Refresh Manifest"
+                className="p-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-bdblue-700"
+              >
+                <RefreshCw className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
                         <Package className="w-4 h-4 text-bdblue-600 shrink-0" />
                         <span className="text-xs font-extrabold text-bdblue-700">
                           {s.awb_number}
