@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCheck,
   ShieldCheck,
@@ -16,6 +16,7 @@ export default function App() {
   const [sending, setSending] = useState(false);
   const [customMsg, setCustomMsg] = useState("");
   const [loading, setLoading] = useState(true);
+  const messagesEndRef = useRef(null);
 
   const fetchThreads = async () => {
     try {
@@ -50,6 +51,10 @@ export default function App() {
       null,
     [threads, selectedShipmentId]
   );
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [activeThread?.messages?.length, selectedShipmentId]);
 
   const handleReply = async (replyVal, textOverride = "") => {
     if (!activeThread) return;
@@ -121,7 +126,10 @@ export default function App() {
                 </span>
               </div>
               <p className="text-[11px] text-emerald-100 leading-tight">
-                Auto-polls OTPs & confirmations every 2.5s • Port 5174
+                Auto-polls OTPs & confirmations every 2.5s •{" "}
+                {window.location.hostname === "localhost"
+                  ? "Port 5174"
+                  : "Live Cloud"}
               </p>
             </div>
           </div>
@@ -184,6 +192,7 @@ export default function App() {
                   );
                 })
               )}
+              <div ref={messagesEndRef} />
             </div>
           </div>
 
@@ -291,6 +300,7 @@ export default function App() {
                   );
                 })
               )}
+              <div ref={messagesEndRef} />
             </div>
 
             {activeThread && (

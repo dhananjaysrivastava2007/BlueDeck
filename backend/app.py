@@ -317,6 +317,18 @@ def serialize_alert(alert: Alert, session=None) -> dict:
     }
 
 
+@app.route("/", methods=["GET"])
+def root_index():
+    return jsonify(
+        {
+            "service": "Blue Dart StatusGate API",
+            "status": "ok",
+            "health": "/api/health",
+            "docs": "Use /api/* endpoints from Rider, Customer, and Ops apps.",
+        }
+    )
+
+
 @app.route("/api/health", methods=["GET"])
 def health():
     return jsonify(
@@ -904,11 +916,12 @@ def update_status(shipment_id: int):
             decision = strict_decision
             reason = strict_reason
 
-        rider.active_lat = rider_lat
-        rider.active_lng = rider_lng
+        if decision != "BLOCKED":
+            rider.active_lat = rider_lat
+            rider.active_lng = rider_lng
+            rider.last_gps_at = server_now
         if gps_accuracy_m is not None:
             rider.last_gps_accuracy_m = gps_accuracy_m
-        rider.last_gps_at = server_now
 
         event = StatusEvent(
             shipment_id=shipment.id,

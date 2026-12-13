@@ -142,6 +142,14 @@ export default function App() {
     [riders, selectedRiderId]
   );
 
+  const nextSimAccuracy = (prev) => {
+    let val = Number((9.5 + Math.random() * 8.5).toFixed(2));
+    if (Math.abs(val - Number(prev || 0)) < 0.05) {
+      val = Number((val + 1.37).toFixed(2));
+    }
+    return val;
+  };
+
   const openShipment = async (s) => {
     setSelectedShipment(s);
     setResult(null);
@@ -154,7 +162,7 @@ export default function App() {
     setSimulateDeviceSwap(false);
     setSimulateMockGpsZero(false);
     setLocMode("AT_ADDRESS");
-    setSimAccuracyM(Math.round(9 + Math.random() * 8));
+    setSimAccuracyM((prev) => nextSimAccuracy(prev));
     setGpsNotice("");
     setArrivedSentId(null);
     setDwellTicker(0);
@@ -170,7 +178,7 @@ export default function App() {
   const handleLocModeChange = (mode) => {
     setLocMode(mode);
     setGpsNotice("");
-    setSimAccuracyM(Math.round(9 + Math.random() * 9));
+    setSimAccuracyM((prev) => nextSimAccuracy(prev));
     if (mode === "LIVE_GPS") {
       if (!navigator.geolocation) {
         setGpsNotice(
@@ -357,6 +365,7 @@ export default function App() {
       };
       const res = await api.updateStatus(selectedShipment.id, payload);
       setResult(res);
+      setSimAccuracyM((prev) => nextSimAccuracy(prev));
       setAppealOpen(false);
       setAppealText("");
       setAppealPhoto("");
@@ -452,7 +461,10 @@ export default function App() {
                 </span>
               </div>
               <p className="text-[10px] text-blue-200 leading-tight">
-                Mode: <b className="uppercase">{enforcementMode}</b> • Port 5173
+                Mode: <b className="uppercase">{enforcementMode}</b> •{" "}
+                {window.location.hostname === "localhost"
+                  ? "Port 5173"
+                  : "Field PWA"}
               </p>
             </div>
           </div>

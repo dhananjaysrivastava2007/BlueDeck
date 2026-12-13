@@ -193,7 +193,10 @@ export default function App() {
                 </span>
               </div>
               <p className="text-[11px] text-blue-200 leading-tight hidden sm:block">
-                Operations Control Center • Port 5175
+                Operations Control Center •{" "}
+                {window.location.hostname === "localhost"
+                  ? "Port 5175"
+                  : "Live Cloud"}
               </p>
             </div>
           </div>
