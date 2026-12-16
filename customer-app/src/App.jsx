@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCheck,
   ShieldCheck,
@@ -28,20 +28,19 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const messagesEndRef = useRef(null);
 
-  const fetchThreads = async () => {
+  const fetchThreads = useCallback(async () => {
     try {
       const data = await api.getCustomerMessages();
       const list = data.threads || [];
       setThreads(list);
       setConnectError("");
-      if (list.length > 0 && !selectedShipmentId) {
-        setSelectedShipmentId(list[0].shipment.id);
-      } else if (
-        list.length > 0 &&
-        !list.some((t) => t.shipment.id === selectedShipmentId)
-      ) {
-        setSelectedShipmentId(list[0].shipment.id);
-      }
+      setSelectedShipmentId((prev) => {
+        if (list.length === 0) return null;
+        if (prev && list.some((t) => t.shipment.id === Number(prev))) {
+          return prev;
+        }
+        return list[0].shipment.id;
+      });
     } catch (err) {
       console.error(err);
       setConnectError(
@@ -50,13 +49,13 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchThreads();
     const timer = setInterval(fetchThreads, 2500);
     return () => clearInterval(timer);
-  }, []);
+  }, [fetchThreads]);
 
   const activeThread = useMemo(
     () =>
@@ -306,7 +305,6 @@ export default function App() {
                   );
                 })
               )}
-              <div ref={messagesEndRef} />
             </div>
           </div>
 
