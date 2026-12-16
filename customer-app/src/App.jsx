@@ -134,36 +134,47 @@ export default function App() {
       return;
     }
     setSharingLoc(true);
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        try {
-          await api.shareLocation({
-            shipment_id: activeThread.shipment.id,
-            lat: pos.coords.latitude,
-            lng: pos.coords.longitude,
-            gps_accuracy_m: pos.coords.accuracy,
-            note: locNote.trim() || undefined,
-          });
-          setLocNote("");
-          setLocFallbackOpen(false);
-          await fetchThreads();
-        } catch (err) {
-          alert(err.message);
-        } finally {
+    const attemptGeo = (highAcc) => {
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          try {
+            await api.shareLocation({
+              shipment_id: activeThread.shipment.id,
+              lat: pos.coords.latitude,
+              lng: pos.coords.longitude,
+              gps_accuracy_m: pos.coords.accuracy,
+              note: locNote.trim() || undefined,
+            });
+            setLocNote("");
+            setLocFallbackOpen(false);
+            await fetchThreads();
+          } catch (err) {
+            alert(err.message);
+          } finally {
+            setSharingLoc(false);
+          }
+        },
+        (err) => {
+          if (highAcc && (err.code === 2 || err.code === 3)) {
+            attemptGeo(false);
+            return;
+          }
           setSharingLoc(false);
+          setLocFallbackOpen(true);
+          setLocError(
+            err.code === 1
+              ? "Location permission denied. Allow Location in browser site settings (or Windows Settings -> Location) or send pin below."
+              : "Device/Wi-Fi GPS unavailable indoors. Turn on Location Services or click 'Send Current Pin' below."
+          );
+        },
+        {
+          enableHighAccuracy: highAcc,
+          maximumAge: highAcc ? 15000 : 60000,
+          timeout: highAcc ? 6000 : 10000,
         }
-      },
-      (err) => {
-        setSharingLoc(false);
-        setLocFallbackOpen(true);
-        setLocError(
-          err.code === 1
-            ? "Location permission denied. Allow browser location or send a quick live-drop pin below."
-            : "GPS signal unavailable indoors. Send nearby drop pin or retry."
-        );
-      },
-      { enableHighAccuracy: true, timeout: 8000 }
-    );
+      );
+    };
+    attemptGeo(true);
   };
 
   const handleSendFallbackLocation = async (offsetLat = 0.0004, offsetLng = -0.0003) => {

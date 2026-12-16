@@ -554,16 +554,41 @@ def _create_shipment_from_payload(
     return shipment
 
 
-@app.route("/api/geocode", methods=["GET"])
-def geocode_address():
-    query = str(request.args.get("q") or "").strip()
-    if not query:
-        return jsonify({"error": "q query parameter is required"}), 400
+LUCKNOW_FALLBACK_GEO = {
+    "226001": ("Hazratganj, Lucknow 226001", 26.8467, 80.9462),
+    "226004": ("Charbagh, Lucknow 226004", 26.8317, 80.9195),
+    "226005": ("Alambagh, Lucknow 226005", 26.8132, 80.9034),
+    "226006": ("Mahanagar, Lucknow 226006", 26.8756, 80.9565),
+    "226010": ("Gomti Nagar, Lucknow 226010", 26.8615, 81.0082),
+    "226012": ("Ashiyana / LDA Colony, Lucknow 226012", 26.7921, 80.9145),
+    "226016": ("Indira Nagar, Lucknow 226016", 26.8819, 80.9912),
+    "226017": ("Rajajipuram, Lucknow 226017", 26.8428, 80.8842),
+    "226018": ("Aminabad, Lucknow 226018", 26.8471, 80.9278),
+    "226020": ("Nirala Nagar, Lucknow 226020", 26.8722, 80.9398),
+    "226021": ("Jankipuram, Lucknow 226021", 26.9172, 80.9489),
+    "226022": ("Vikas Nagar, Lucknow 226022", 26.8974, 80.9612),
+    "226023": ("Krishna Nagar, Lucknow 226023", 26.7985, 80.8921),
+    "226024": ("Aliganj, Lucknow 226024", 26.8935, 80.9428),
+    "226028": ("Chinhat, Lucknow 226028", 26.8768, 81.0315),
+    "gomti nagar": ("Gomti Nagar, Lucknow", 26.8615, 81.0082),
+    "hazratganj": ("Hazratganj, Lucknow", 26.8467, 80.9462),
+    "indira nagar": ("Indira Nagar, Lucknow", 26.8819, 80.9912),
+    "alambagh": ("Alambagh, Lucknow", 26.8132, 80.9034),
+    "aliganj": ("Aliganj, Lucknow", 26.8935, 80.9428),
+    "mahanagar": ("Mahanagar, Lucknow", 26.8756, 80.9565),
+    "vikas nagar": ("Vikas Nagar, Lucknow", 26.8974, 80.9612),
+    "charbagh": ("Charbagh, Lucknow", 26.8317, 80.9195),
+    "chinhat": ("Chinhat, Lucknow", 26.8768, 81.0315),
+    "rajajipuram": ("Rajajipuram, Lucknow", 26.8428, 80.8842),
+}
+
+
+def _nominatim_lookup(q_text: str) -> tuple[list[dict], str | None]:
     url = (
         "https://nominatim.openstreetmap.org/search?"
         + urllib.parse.urlencode(
             {
-                "q": query,
+                "q": q_text,
                 "format": "json",
                 "limit": 4,
                 "countrycodes": "in",
@@ -575,9 +600,9 @@ def geocode_address():
         headers={"User-Agent": "BlueDart-StatusGate-MVP/1.0"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=4.5) as resp:
+        with urllib.request.urlopen(req, timeout=6.0) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
-        results = [
+        return [
             {
                 "display_name": item.get("display_name", ""),
                 "lat": round(float(item["lat"]), 6),
@@ -585,16 +610,61 @@ def geocode_address():
             }
             for item in raw
             if item.get("lat") and item.get("lon")
-        ]
-        return jsonify({"ok": True, "results": results})
+        ], None
     except (urllib.error.URLError, TimeoutError, ValueError, KeyError) as exc:
-        return jsonify(
-            {
-                "ok": False,
-                "results": [],
-                "message": f"Geocoder unavailable ({exc}); pick pin directly on map.",
-            }
-        )
+        return [], str(exc)
+
+
+@app.route("/api/geocode", methods=["GET"])
+def geocode_address():
+    query = str(request.args.get("q") or "").strip()
+    if not query:
+        return jsonify({"error": "q query parameter is required"}), 400
+
+    results, err_msg = _nominatim_lookup(query)
+
+    # Strip house/flat prefix if exact address returned empty (e.g. "Flat 402, Eldeco Greens, Gomti Nagar")
+    if not results and "," in query:
+        parts = [p.strip() for p in query.split(",") if p.strip()]
+        for start_idx in range(1, len(parts)):
+            sub_q = ", ".join(parts[start_idx:])
+            if len(sub_q) >= 4:
+                results, err_msg = _nominatim_lookup(sub_q)
+                if results:
+                    break
+
+    # Fallback to 6-digit Indian pincode if present
+    pin_match = re.search(r"\b(\d{6})\b", query)
+    pincode_str = pin_match.group(1) if pin_match else ""
+    if not results and pincode_str:
+        results, err_msg = _nominatim_lookup(f"{pincode_str}, India")
+
+    # Built-in offline/rate-limit fallback for Lucknow pincodes & neighborhoods
+    if not results:
+        lower_q = query.lower()
+        if pincode_str and pincode_str in LUCKNOW_FALLBACK_GEO:
+            label, f_lat, f_lng = LUCKNOW_FALLBACK_GEO[pincode_str]
+            results = [{"display_name": f"{label} (Area Centroid)", "lat": f_lat, "lng": f_lng}]
+        else:
+            for key, (label, f_lat, f_lng) in LUCKNOW_FALLBACK_GEO.items():
+                if key in lower_q:
+                    results = [{"display_name": f"{label} (Area Centroid)", "lat": f_lat, "lng": f_lng}]
+                    break
+
+    if results:
+        return jsonify({"ok": True, "results": results})
+
+    return jsonify(
+        {
+            "ok": False,
+            "results": [],
+            "message": (
+                f"Geocoder unavailable ({err_msg}); click anywhere on the map to set pin."
+                if err_msg
+                else "No exact match found — click anywhere on the map to set pin."
+            ),
+        }
+    )
 
 
 @app.route("/api/shipments", methods=["GET", "POST"])

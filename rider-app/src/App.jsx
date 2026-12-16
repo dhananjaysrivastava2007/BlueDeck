@@ -162,45 +162,59 @@ export default function App() {
 
     setSharingLiveLoc(true);
     setLiveShareStatus("Starting live GPS stream...");
-    watchIdRef.current = navigator.geolocation.watchPosition(
-      async (pos) => {
-        const coords = {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          accuracy: pos.coords.accuracy,
-        };
-        setBrowserGps(coords);
-        setLocMode("LIVE_GPS");
-        try {
-          await api.shareRiderLocation(selectedRiderIdRef.current, {
-            lat: coords.lat,
-            lng: coords.lng,
-            gps_accuracy_m: coords.accuracy,
-          });
+
+    const startWatcher = (highAcc) => {
+      watchIdRef.current = navigator.geolocation.watchPosition(
+        async (pos) => {
+          const coords = {
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            accuracy: pos.coords.accuracy,
+          };
+          setBrowserGps(coords);
+          setLocMode("LIVE_GPS");
+          try {
+            await api.shareRiderLocation(selectedRiderIdRef.current, {
+              lat: coords.lat,
+              lng: coords.lng,
+              gps_accuracy_m: coords.accuracy,
+            });
+            setLiveShareStatus(
+              `Live GPS shared to Ops (±${Math.round(coords.accuracy)}m) • ${new Date().toLocaleTimeString()}`
+            );
+            setGpsNotice(
+              `Live GPS streaming (±${Math.round(coords.accuracy)}m accuracy)`
+            );
+          } catch (err) {
+            setLiveShareStatus(`Sync error: ${err.message}`);
+          }
+        },
+        (err) => {
+          if (watchIdRef.current !== null && navigator.geolocation) {
+            navigator.geolocation.clearWatch(watchIdRef.current);
+            watchIdRef.current = null;
+          }
+          if (highAcc && (err.code === 2 || err.code === 3)) {
+            setLiveShareStatus("High-accuracy GPS timed out; switching to Wi-Fi/Network location...");
+            startWatcher(false);
+            return;
+          }
+          setSharingLiveLoc(false);
           setLiveShareStatus(
-            `Live GPS shared to Ops (±${Math.round(coords.accuracy)}m) • ${new Date().toLocaleTimeString()}`
+            err.code === 1
+              ? "Location permission denied. Allow Location in browser address bar & Windows Settings."
+              : "Location unavailable on this device/network. Turn on Windows/Device Location Services."
           );
-          setGpsNotice(
-            `Live GPS streaming (±${Math.round(coords.accuracy)}m accuracy)`
-          );
-        } catch (err) {
-          setLiveShareStatus(`Sync error: ${err.message}`);
+        },
+        {
+          enableHighAccuracy: highAcc,
+          maximumAge: highAcc ? 5000 : 60000,
+          timeout: 10000,
         }
-      },
-      (err) => {
-        setSharingLiveLoc(false);
-        if (watchIdRef.current !== null && navigator.geolocation) {
-          navigator.geolocation.clearWatch(watchIdRef.current);
-          watchIdRef.current = null;
-        }
-        setLiveShareStatus(
-          err.code === 1
-            ? "Location permission denied. Enable GPS access to share live location."
-            : "Unable to read live GPS signal indoors."
-        );
-      },
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
-    );
+      );
+    };
+
+    startWatcher(true);
   };
 
   const handleReset = async () => {
@@ -267,25 +281,39 @@ export default function App() {
         return;
       }
       setGpsNotice("Fetching browser GPS...");
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          setBrowserGps({
-            lat: pos.coords.latitude,
-            lng: pos.coords.longitude,
-            accuracy: pos.coords.accuracy,
-          });
-          setGpsNotice(
-            `Live GPS locked (±${Math.round(pos.coords.accuracy)}m accuracy)`
-          );
-        },
-        () => {
-          setGpsNotice(
-            "GPS permission unavailable indoors; fallback to simulated address GPS."
-          );
-          setLocMode("AT_ADDRESS");
-        },
-        { enableHighAccuracy: true, timeout: 5000 }
-      );
+      const fetchOnce = (highAcc) => {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            setBrowserGps({
+              lat: pos.coords.latitude,
+              lng: pos.coords.longitude,
+              accuracy: pos.coords.accuracy,
+            });
+            setGpsNotice(
+              `Live GPS locked (±${Math.round(pos.coords.accuracy)}m accuracy)`
+            );
+          },
+          (err) => {
+            if (highAcc && (err.code === 2 || err.code === 3)) {
+              setGpsNotice("Retrying via Wi-Fi / network location...");
+              fetchOnce(false);
+              return;
+            }
+            setGpsNotice(
+              err.code === 1
+                ? "Location permission blocked in browser/Windows Settings; using simulated GPS."
+                : "Device GPS unavailable indoors; fallback to simulated address GPS."
+            );
+            setLocMode("AT_ADDRESS");
+          },
+          {
+            enableHighAccuracy: highAcc,
+            maximumAge: highAcc ? 15000 : 60000,
+            timeout: highAcc ? 6000 : 10000,
+          }
+        );
+      };
+      fetchOnce(true);
     }
   };
 
