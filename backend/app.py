@@ -161,6 +161,8 @@ def serialize_rider(rider: Rider, session) -> dict:
         "zone": rider.zone,
         "active_lat": rider.active_lat,
         "active_lng": rider.active_lng,
+        "last_gps_at": _iso(rider.last_gps_at),
+        "last_gps_accuracy_m": rider.last_gps_accuracy_m,
         "total_deliveries": rider.total_deliveries,
         "undelivered_count": rider.undelivered_count,
         "undelivered_ratio_pct": undel_ratio,
@@ -199,8 +201,9 @@ def serialize_shipment(
     addr_type = (shipment.address_type or "HOUSE").upper()
     base_radius = ADDRESS_TYPE_RADIUS_M.get(addr_type, 50.0)
     dp = _get_learned_doorstep(session, shipment)
-    eff_lat = dp["lat"] if dp and dp["trusted"] else shipment.lat
-    eff_lng = dp["lng"] if dp and dp["trusted"] else shipment.lng
+    live_loc_override = (shipment.availability_status or "") == "LIVE_LOC_SHARED"
+    eff_lat = shipment.lat if live_loc_override else (dp["lat"] if dp and dp["trusted"] else shipment.lat)
+    eff_lng = shipment.lng if live_loc_override else (dp["lng"] if dp and dp["trusted"] else shipment.lng)
 
     data = {
         "id": shipment.id,
@@ -875,7 +878,7 @@ def update_status(shipment_id: int):
         )
         addr_key = make_address_key(shipment.pincode, shipment.address)
         dp = session.query(DoorstepPoint).filter(DoorstepPoint.address_key == addr_key).first()
-        if dp and dp.count >= 3:
+        if (shipment.availability_status or "") != "LIVE_LOC_SHARED" and dp and dp.count >= 3:
             target_lat, target_lng = dp.lat, dp.lng
         else:
             target_lat, target_lng = shipment.lat, shipment.lng
@@ -1663,6 +1666,107 @@ def _process_customer_reply_db(
         "shipment": serialize_shipment(shipment, session=session),
         "alert": alert_created,
     }
+
+
+@app.route("/api/riders/<int:rider_id>/location", methods=["POST"])
+def update_rider_live_location(rider_id: int):
+    data = request.get_json(silent=True) or {}
+    try:
+        lat = float(data.get("lat"))
+        lng = float(data.get("lng"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Valid lat and lng are required"}), 400
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+        return jsonify({"error": "Coordinates out of range"}), 400
+
+    gps_accuracy_m = data.get("gps_accuracy_m")
+    try:
+        acc_val = max(0.0, float(gps_accuracy_m)) if gps_accuracy_m is not None else None
+    except (TypeError, ValueError):
+        acc_val = None
+
+    with SessionLocal() as session:
+        rider = session.get(Rider, rider_id)
+        if not rider:
+            return jsonify({"error": "Rider not found"}), 404
+        rider.active_lat = round(lat, 6)
+        rider.active_lng = round(lng, 6)
+        rider.last_gps_at = datetime.now(timezone.utc)
+        if acc_val is not None:
+            rider.last_gps_accuracy_m = acc_val
+        session.commit()
+        return jsonify({"ok": True, "rider": serialize_rider(rider, session)})
+
+
+@app.route("/api/customer/location", methods=["POST"])
+def share_customer_live_location():
+    data = request.get_json(silent=True) or {}
+    shipment_id = data.get("shipment_id")
+    if not shipment_id:
+        return jsonify({"error": "shipment_id is required"}), 400
+    try:
+        lat = float(data.get("lat"))
+        lng = float(data.get("lng"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Valid lat and lng are required"}), 400
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+        return jsonify({"error": "Coordinates out of range"}), 400
+
+    note = str(data.get("note") or "").strip()
+    acc_raw = data.get("gps_accuracy_m")
+    acc_str = f" (±{round(float(acc_raw))}m)" if acc_raw not in (None, "") else ""
+
+    with SessionLocal() as session:
+        shipment = session.get(Shipment, int(shipment_id))
+        if not shipment:
+            return jsonify({"error": "Shipment not found"}), 404
+
+        shipment.lat = round(lat, 6)
+        shipment.lng = round(lng, 6)
+        shipment.availability_status = "LIVE_LOC_SHARED"
+        shipment.updated_at = datetime.now(timezone.utc)
+
+        session.add(
+            CustomerAvailability(
+                shipment_id=shipment.id,
+                choice="CHANGE_LOCATION",
+                note=note or f"Live GPS shared: {shipment.lat}, {shipment.lng}{acc_str}",
+            )
+        )
+        inbound_text = (
+            f"📍 Shared current live location: {shipment.lat}, {shipment.lng}{acc_str}"
+            + (f" — {note}" if note else "")
+        )
+        session.add(
+            CustomerFeedback(
+                shipment_id=shipment.id,
+                direction="INBOUND",
+                message_type="LOCATION",
+                message_text=inbound_text,
+                reply_value="LIVE_LOCATION",
+                disputed=False,
+            )
+        )
+        ack_text = (
+            f"Live location received for {shipment.awb_number} ({shipment.lat}, {shipment.lng}). "
+            f"Rider navigation & StatusGate geofence updated immediately!"
+        )
+        session.add(
+            CustomerFeedback(
+                shipment_id=shipment.id,
+                direction="OUTBOUND",
+                message_type="INFO",
+                message_text=ack_text,
+            )
+        )
+        session.commit()
+        return jsonify(
+            {
+                "ok": True,
+                "shipment": serialize_shipment(shipment, session=session),
+                "message": ack_text,
+            }
+        )
 
 
 @app.route("/api/customer/availability", methods=["POST"])

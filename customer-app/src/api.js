@@ -32,4 +32,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  shareLocation: (payload) =>
+    request("/customer/location", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };

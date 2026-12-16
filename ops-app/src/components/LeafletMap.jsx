@@ -3,6 +3,7 @@ import L from "leaflet";
 
 export default function LeafletMap({
   events = [],
+  riders = [],
   onSelectShipment = null,
   className = "h-80 w-full rounded-xl overflow-hidden",
 }) {
@@ -82,13 +83,38 @@ export default function LeafletMap({
       marker.addTo(group);
     });
 
+    riders.forEach((r) => {
+      if (r.active_lat == null || r.active_lng == null) return;
+      boundsPoints.push([r.active_lat, r.active_lng]);
+      const riderPin = L.circleMarker([r.active_lat, r.active_lng], {
+        radius: 8,
+        color: "#0033a0",
+        weight: 3,
+        fillColor: "#38bdf8",
+        fillOpacity: 0.95,
+      });
+      const updatedLabel = r.last_gps_at
+        ? new Date(r.last_gps_at).toLocaleTimeString()
+        : "Seed / Standby";
+      riderPin.bindPopup(`
+        <div style="font-size:12px;min-width:160px;">
+          <div style="font-weight:700;color:#0033a0;">Rider: ${r.name}</div>
+          <div><b>Code:</b> ${r.employee_code}</div>
+          <div><b>Zone:</b> ${r.zone}</div>
+          <div><b>Live GPS:</b> ${r.active_lat.toFixed(5)}, ${r.active_lng.toFixed(5)}</div>
+          <div><b>Last Sync:</b> ${updatedLabel}</div>
+        </div>
+      `);
+      riderPin.addTo(group);
+    });
+
     if (boundsPoints.length > 0) {
       const bounds = L.latLngBounds(boundsPoints);
       map.fitBounds(bounds, { padding: [35, 35], maxZoom: 13 });
     } else {
       map.setView([26.8467, 80.9462], 12);
     }
-  }, [events, onSelectShipment]);
+  }, [events, riders, onSelectShipment]);
 
   return <div ref={containerRef} className={className} />;
 }

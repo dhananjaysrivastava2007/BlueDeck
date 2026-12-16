@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   MapPin,
   Phone,
@@ -62,6 +62,9 @@ export default function App() {
   const [locMode, setLocMode] = useState("AT_ADDRESS");
   const [browserGps, setBrowserGps] = useState(null);
   const [gpsNotice, setGpsNotice] = useState("");
+  const [sharingLiveLoc, setSharingLiveLoc] = useState(false);
+  const [liveShareStatus, setLiveShareStatus] = useState("");
+  const watchIdRef = useRef(null);
   const [simAccuracyM, setSimAccuracyM] = useState(12);
   const [simulateMockGpsZero, setSimulateMockGpsZero] = useState(false);
 
@@ -130,6 +133,73 @@ export default function App() {
       api.getShipments(selectedRiderId).then(setShipments).catch(console.error);
     }
   }, [selectedRiderId]);
+
+  useEffect(() => {
+    return () => {
+      if (watchIdRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+      }
+    };
+  }, []);
+
+  const toggleLiveLocationShare = () => {
+    if (sharingLiveLoc) {
+      if (watchIdRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+      setSharingLiveLoc(false);
+      setLiveShareStatus("Live location sharing paused.");
+      return;
+    }
+
+    if (!navigator.geolocation) {
+      setLiveShareStatus("Browser Geolocation not supported on this device.");
+      return;
+    }
+
+    setSharingLiveLoc(true);
+    setLiveShareStatus("Starting live GPS stream...");
+    watchIdRef.current = navigator.geolocation.watchPosition(
+      async (pos) => {
+        const coords = {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: pos.coords.accuracy,
+        };
+        setBrowserGps(coords);
+        setLocMode("LIVE_GPS");
+        try {
+          await api.shareRiderLocation(selectedRiderId, {
+            lat: coords.lat,
+            lng: coords.lng,
+            gps_accuracy_m: coords.accuracy,
+          });
+          setLiveShareStatus(
+            `Live GPS shared to Ops (±${Math.round(coords.accuracy)}m) • ${new Date().toLocaleTimeString()}`
+          );
+          setGpsNotice(
+            `Live GPS streaming (±${Math.round(coords.accuracy)}m accuracy)`
+          );
+        } catch (err) {
+          setLiveShareStatus(`Sync error: ${err.message}`);
+        }
+      },
+      (err) => {
+        setSharingLiveLoc(false);
+        if (watchIdRef.current !== null && navigator.geolocation) {
+          navigator.geolocation.clearWatch(watchIdRef.current);
+          watchIdRef.current = null;
+        }
+        setLiveShareStatus(
+          err.code === 1
+            ? "Location permission denied. Enable GPS access to share live location."
+            : "Unable to read live GPS signal indoors."
+        );
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+    );
+  };
 
   const handleReset = async () => {
     setResetting(true);
@@ -423,6 +493,10 @@ export default function App() {
       CHANGE_LOCATION: {
         label: "Change Loc",
         cls: "bg-purple-100 text-purple-800 border-purple-200",
+      },
+      LIVE_LOC_SHARED: {
+        label: "Live Loc Shared",
+        cls: "bg-sky-100 text-sky-800 border-sky-300",
       },
       UNKNOWN: {
         label: "Unknown",
@@ -923,9 +997,25 @@ export default function App() {
                   <option value="FAR_AWAY">Far away (~1.8 km, Blocked)</option>
                   <option value="LIVE_GPS">Live Browser GPS</option>
                 </select>
-                {gpsNotice && (
+                <button
+                  type="button"
+                  onClick={toggleLiveLocationShare}
+                  className={`w-full py-2 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition border ${
+                    sharingLiveLoc
+                      ? "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700"
+                      : "bg-sky-50 hover:bg-sky-100 text-bdblue-700 border-sky-200"
+                  }`}
+                >
+                  <Navigation className="w-3.5 h-3.5" />
+                  <span>
+                    {sharingLiveLoc
+                      ? "Sharing Current Live Location ● (Tap to Stop)"
+                      : "Share Your Current Live Location"}
+                  </span>
+                </button>
+                {(gpsNotice || liveShareStatus) && (
                   <p className="text-[11px] text-bdblue-700 font-medium">
-                    {gpsNotice}
+                    {liveShareStatus || gpsNotice}
                   </p>
                 )}
               </div>
@@ -1339,6 +1429,28 @@ export default function App() {
                     </div>
                   </div>
                 </div>
+              )}
+
+              <button
+                type="button"
+                onClick={toggleLiveLocationShare}
+                className={`w-full mt-3 py-2 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+                  sharingLiveLoc
+                    ? "bg-emerald-500 hover:bg-emerald-600 text-white"
+                    : "bg-white/15 hover:bg-white/25 text-white border border-white/25"
+                }`}
+              >
+                <Navigation className="w-3.5 h-3.5" />
+                <span>
+                  {sharingLiveLoc
+                    ? "Sharing Current Live Location ●"
+                    : "Share Your Current Live Location"}
+                </span>
+              </button>
+              {liveShareStatus && (
+                <p className="text-[10px] text-blue-100 mt-1.5 text-center font-medium">
+                  {liveShareStatus}
+                </p>
               )}
             </div>
 

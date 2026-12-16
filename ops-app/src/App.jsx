@@ -743,11 +743,16 @@ export default function App() {
                   <span className="w-2.5 h-2.5 rounded-full bg-orange-500" />
                   Held
                 </span>
+                <span className="flex items-center gap-1 text-sky-700">
+                  <span className="w-2.5 h-2.5 rounded-full bg-sky-400 border-2 border-bdblue-700" />
+                  Live Rider
+                </span>
               </div>
             </div>
 
             <LeafletMap
               events={events}
+              riders={riders}
               onSelectShipment={openShipmentTimeline}
               className="h-80 w-full rounded-xl overflow-hidden border border-slate-200"
             />

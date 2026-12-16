@@ -24,6 +24,11 @@ export const api = {
   seedDemo: () => request("/seed", { method: "POST" }),
   getMode: () => request("/ops/mode"),
   getRiders: () => request("/riders"),
+  shareRiderLocation: (riderId, payload) =>
+    request(`/riders/${riderId}/location`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   getShipments: (riderId) =>
     request(riderId ? `/shipments?rider_id=${riderId}` : "/shipments"),
   getShipmentDetail: (id) => request(`/shipments/${id}`),

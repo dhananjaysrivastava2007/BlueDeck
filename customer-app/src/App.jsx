@@ -8,6 +8,9 @@ import {
   RefreshCw,
   MessageCircle,
   Search,
+  MapPin,
+  Navigation,
+  ExternalLink,
 } from "lucide-react";
 import { api } from "./api";
 
@@ -17,6 +20,10 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState("");
   const [connectError, setConnectError] = useState("");
   const [sending, setSending] = useState(false);
+  const [sharingLoc, setSharingLoc] = useState(false);
+  const [locFallbackOpen, setLocFallbackOpen] = useState(false);
+  const [locError, setLocError] = useState("");
+  const [locNote, setLocNote] = useState("");
   const [customMsg, setCustomMsg] = useState("");
   const [loading, setLoading] = useState(true);
   const messagesEndRef = useRef(null);
@@ -114,8 +121,74 @@ export default function App() {
       EVENING: "Evening",
       GUARD_OK: "Guard OK",
       CHANGE_LOCATION: "Change Loc",
+      LIVE_LOC_SHARED: "Live Loc Shared",
     };
     return map[status] || null;
+  };
+
+  const handleShareCurrentLocation = () => {
+    if (!activeThread) return;
+    setLocError("");
+    if (!navigator.geolocation) {
+      setLocFallbackOpen(true);
+      setLocError("Browser Geolocation unavailable; share pin with note below.");
+      return;
+    }
+    setSharingLoc(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          await api.shareLocation({
+            shipment_id: activeThread.shipment.id,
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            gps_accuracy_m: pos.coords.accuracy,
+            note: locNote.trim() || undefined,
+          });
+          setLocNote("");
+          setLocFallbackOpen(false);
+          await fetchThreads();
+        } catch (err) {
+          alert(err.message);
+        } finally {
+          setSharingLoc(false);
+        }
+      },
+      (err) => {
+        setSharingLoc(false);
+        setLocFallbackOpen(true);
+        setLocError(
+          err.code === 1
+            ? "Location permission denied. Allow browser location or send a quick live-drop pin below."
+            : "GPS signal unavailable indoors. Send nearby drop pin or retry."
+        );
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  };
+
+  const handleSendFallbackLocation = async (offsetLat = 0.0004, offsetLng = -0.0003) => {
+    if (!activeThread) return;
+    setSharingLoc(true);
+    try {
+      const baseLat = activeThread.shipment.lat || 26.8467;
+      const baseLng = activeThread.shipment.lng || 80.9462;
+      await api.shareLocation({
+        shipment_id: activeThread.shipment.id,
+        lat: Number((baseLat + offsetLat).toFixed(6)),
+        lng: Number((baseLng + offsetLng).toFixed(6)),
+        gps_accuracy_m: 15,
+        note: locNote.trim() || "Updated current drop pin",
+      });
+      setLocNote("");
+      setLocFallbackOpen(false);
+      setLocError("");
+      await fetchThreads();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSharingLoc(false);
+    }
   };
 
   const hasConfirmationPrompt = useMemo(() => {
@@ -323,6 +396,26 @@ export default function App() {
                         <p className="whitespace-pre-wrap leading-relaxed text-[13px]">
                           {m.message_text}
                         </p>
+                        {m.message_type === "LOCATION" &&
+                          (() => {
+                            const match = m.message_text.match(
+                              /(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/
+                            );
+                            if (!match) return null;
+                            const [, mLat, mLng] = match;
+                            return (
+                              <a
+                                href={`https://www.openstreetmap.org/?mlat=${mLat}&mlon=${mLng}#map=17/${mLat}/${mLng}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-700 transition"
+                              >
+                                <MapPin className="w-3 h-3" />
+                                <span>Open Live Pin on Map</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            );
+                          })()}
                         <div className="flex items-center justify-end gap-1 mt-1 text-[10px] text-slate-500">
                           <span>
                             {m.created_at
@@ -383,7 +476,62 @@ export default function App() {
                   >
                     Change location
                   </button>
+                  <button
+                    type="button"
+                    disabled={sending || sharingLoc}
+                    onClick={handleShareCurrentLocation}
+                    className="px-2.5 py-1 rounded-lg bg-sky-100 hover:bg-sky-200 text-sky-900 border border-sky-300 text-[11px] font-bold inline-flex items-center gap-1 transition disabled:opacity-50"
+                  >
+                    <Navigation className="w-3 h-3" />
+                    <span>
+                      {sharingLoc
+                        ? "Getting GPS..."
+                        : "Share Current Live Location"}
+                    </span>
+                  </button>
                 </div>
+
+                {locFallbackOpen && (
+                  <div className="bg-sky-50 border border-sky-200 rounded-xl p-2.5 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-sky-900 text-[11px]">
+                        {locError || "Share Current Location"}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setLocFallbackOpen(false)}
+                        className="text-[11px] font-bold text-slate-500 hover:text-slate-800"
+                      >
+                        Close
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <input
+                        type="text"
+                        value={locNote}
+                        onChange={(e) => setLocNote(e.target.value)}
+                        placeholder="Landmark note (e.g. Near Gate 2)..."
+                        className="flex-1 min-w-[160px] rounded-lg border border-sky-300 bg-white px-2.5 py-1 text-xs focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={sharingLoc}
+                        onClick={handleShareCurrentLocation}
+                        className="px-2.5 py-1 rounded-lg bg-sky-600 text-white text-[11px] font-bold"
+                      >
+                        Retry GPS
+                      </button>
+                      <button
+                        type="button"
+                        disabled={sharingLoc}
+                        onClick={() => handleSendFallbackLocation(0.00035, -0.00025)}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold"
+                      >
+                        Send Current Pin
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center gap-2">
                   <button
