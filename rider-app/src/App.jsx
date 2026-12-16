@@ -261,9 +261,13 @@ export default function App() {
     setArrivedSentId(null);
     setDwellTicker(0);
     try {
-      const detail = await api.getShipmentDetail(s.id);
+      const [detail, modeData] = await Promise.all([
+        api.getShipmentDetail(s.id),
+        api.getMode().catch(() => null),
+      ]);
       setSelectedShipment(detail.shipment);
       setCallHistory(detail.call_logs || []);
+      if (modeData?.mode) setEnforcementMode(modeData.mode);
     } catch (err) {
       console.error(err);
     }

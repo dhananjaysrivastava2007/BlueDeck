@@ -934,13 +934,17 @@ def update_status(shipment_id: int):
 
         has_photo = bool(shipment.photo)
 
-        # OTP validation
+        # OTP validation (never let stale shipment.otp_verified pass a wrong or missing OTP)
         otp_valid_now = bool(
             otp_input and shipment.otp_code and otp_input == str(shipment.otp_code).strip()
         )
-        if otp_valid_now:
-            shipment.otp_verified = True
-        otp_verified = bool(shipment.otp_verified)
+        if otp_input:
+            shipment.otp_verified = otp_valid_now
+            otp_verified = otp_valid_now
+        else:
+            otp_verified = False
+            if requested_status == "DELIVERED":
+                shipment.otp_verified = False
 
         # FEATURE 4 & 5: Dynamic Geofence + Learned Doorstep centroid (when >= 3 accepted points)
         allowed_radius_m, base_radius_m, accuracy_pad_m = compute_allowed_radius_m(
@@ -1176,7 +1180,7 @@ def update_status(shipment_id: int):
             ):
                 strict_decision = "BLOCKED"
                 strict_reason = "Invalid delivery reason code"
-            elif delivered_reason == "SELF" and not otp_verified:
+            elif delivered_reason == "SELF" and not otp_valid_now:
                 strict_decision = "BLOCKED"
                 if otp_input and not otp_valid_now:
                     strict_reason = "Invalid OTP entered; valid 4-digit OTP required for SELF delivery"
