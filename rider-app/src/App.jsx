@@ -65,6 +65,7 @@ export default function App() {
   const [sharingLiveLoc, setSharingLiveLoc] = useState(false);
   const [liveShareStatus, setLiveShareStatus] = useState("");
   const watchIdRef = useRef(null);
+  const selectedRiderIdRef = useRef(selectedRiderId);
   const [simAccuracyM, setSimAccuracyM] = useState(12);
   const [simulateMockGpsZero, setSimulateMockGpsZero] = useState(false);
 
@@ -129,6 +130,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    selectedRiderIdRef.current = selectedRiderId;
     if (selectedRiderId) {
       api.getShipments(selectedRiderId).then(setShipments).catch(console.error);
     }
@@ -170,7 +172,7 @@ export default function App() {
         setBrowserGps(coords);
         setLocMode("LIVE_GPS");
         try {
-          await api.shareRiderLocation(selectedRiderId, {
+          await api.shareRiderLocation(selectedRiderIdRef.current, {
             lat: coords.lat,
             lng: coords.lng,
             gps_accuracy_m: coords.accuracy,
@@ -849,7 +851,7 @@ export default function App() {
                       rel="noreferrer"
                       className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm text-center transition"
                     >
-                      Open Customer App (Port 5174)
+                      Open Customer App
                     </a>
                   )}
                   {result.decision === "HELD" && (
@@ -859,7 +861,7 @@ export default function App() {
                       rel="noreferrer"
                       className="w-full py-3 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-sm text-center transition"
                     >
-                      Inspect Alert in Ops App (Port 5175)
+                      Inspect Alert in Ops App
                     </a>
                   )}
                   <button
@@ -885,13 +887,23 @@ export default function App() {
                 <ArrowLeft className="w-4 h-4" />
                 <span>Back</span>
               </button>
-              <span
-                className={`text-xs font-bold px-2.5 py-1 rounded-full border ${statusBadge(
-                  selectedShipment.current_status
-                )}`}
-              >
-                {selectedShipment.current_status.replace(/_/g, " ")}
-              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openShipment(selectedShipment)}
+                  title="Sync latest customer updates & location"
+                  className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-bdblue-700"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                </button>
+                <span
+                  className={`text-xs font-bold px-2.5 py-1 rounded-full border ${statusBadge(
+                    selectedShipment.current_status
+                  )}`}
+                >
+                  {selectedShipment.current_status.replace(/_/g, " ")}
+                </span>
+              </div>
             </div>
 
             <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-200">

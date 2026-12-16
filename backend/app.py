@@ -1679,12 +1679,6 @@ def update_rider_live_location(rider_id: int):
     if not (-90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
         return jsonify({"error": "Coordinates out of range"}), 400
 
-    gps_accuracy_m = data.get("gps_accuracy_m")
-    try:
-        acc_val = max(0.0, float(gps_accuracy_m)) if gps_accuracy_m is not None else None
-    except (TypeError, ValueError):
-        acc_val = None
-
     with SessionLocal() as session:
         rider = session.get(Rider, rider_id)
         if not rider:
@@ -1692,8 +1686,6 @@ def update_rider_live_location(rider_id: int):
         rider.active_lat = round(lat, 6)
         rider.active_lng = round(lng, 6)
         rider.last_gps_at = datetime.now(timezone.utc)
-        if acc_val is not None:
-            rider.last_gps_accuracy_m = acc_val
         session.commit()
         return jsonify({"ok": True, "rider": serialize_rider(rider, session)})
 

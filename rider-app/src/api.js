@@ -1,9 +1,14 @@
 const API_BASE = import.meta.env.VITE_API_URL || "/api";
 
+const isLocalhost =
+  typeof window !== "undefined" && window.location.hostname === "localhost";
+
 export const CUSTOMER_APP_URL =
-  import.meta.env.VITE_CUSTOMER_APP_URL || "http://localhost:5174";
+  import.meta.env.VITE_CUSTOMER_APP_URL ||
+  (isLocalhost ? "http://localhost:5174" : "https://blue-deck-lac.vercel.app");
 export const OPS_APP_URL =
-  import.meta.env.VITE_OPS_APP_URL || "http://localhost:5175";
+  import.meta.env.VITE_OPS_APP_URL ||
+  (isLocalhost ? "http://localhost:5175" : "https://blue-deck-iqnn.vercel.app");
 
 async function request(path, options = {}) {
   const res = await fetch(`${API_BASE}${path}`, {

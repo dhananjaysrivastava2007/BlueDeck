@@ -48,7 +48,9 @@ export default function LeafletMap({
 
     group.clearLayers();
     const geocodedLatLng = [shipment.lat, shipment.lng];
-    const hasLearned = Boolean(shipment.learned_doorstep?.trusted);
+    const hasLearned =
+      shipment.availability_status !== "LIVE_LOC_SHARED" &&
+      Boolean(shipment.learned_doorstep?.trusted);
     const targetLatLng = hasLearned
       ? [shipment.learned_doorstep.lat, shipment.learned_doorstep.lng]
       : geocodedLatLng;
